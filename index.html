@@ -127,6 +127,7 @@
     const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({ color: 0xffefb0, size: 0.09, transparent: true, opacity: 0.8 }));
     scene.add(dust);
 
+    const player = { pos: new THREE.Vector3(0, 0, 0), vy: 0, yaw: Math.PI, moving: false, speed: 6.2, air: false };
     // ---------- gems ----------
     const gems = [];
     const gemGeo = new THREE.OctahedronGeometry(0.42, 0);
@@ -148,7 +149,6 @@
     }
 
     // ---------- player ----------
-    const player = { pos: new THREE.Vector3(0, 0, 0), vy: 0, yaw: Math.PI, moving: false, speed: 6.2, air: false };
     const rig = new THREE.Group(); scene.add(rig);       // position on the ground
     const spin = new THREE.Group(); rig.add(spin);        // yaw + bobbing
     const modelHolder = new THREE.Group(); spin.add(modelHolder);
