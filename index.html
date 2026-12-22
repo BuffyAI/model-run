@@ -28,6 +28,10 @@
     .presets button.sel { background: #ffe07a; color: #1d1605; border-color: #ffe07a; font-weight: 700; }
     .filebtn { display: inline-block; background: rgba(120, 200, 255, .16); border-color: rgba(120, 200, 255, .5); }
     #fileIn { display: none; }
+    .animrow { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin: 4px 0 6px; }
+    .animrow button { padding: 7px 13px; border-radius: 999px; border: 1px solid rgba(255,255,255,.2); background: rgba(255,255,255,.06); color: #eef4ff; font-size: 13px; cursor: pointer; }
+    .animrow button.sel { background: #8fe3ff; color: #10202c; border-color: #8fe3ff; font-weight: 700; }
+    .lbl { font-size: 12px; letter-spacing: .12em; text-transform: uppercase; opacity: .6; margin-top: 12px; }
     .start { margin-top: 16px; padding: 13px 40px; font-size: 18px; font-weight: 700; letter-spacing: .05em; color: #1d1605; cursor: pointer;
       background: linear-gradient(180deg, #ffe58a, #f0b93a); border: 0; border-radius: 999px; box-shadow: 0 0 24px rgba(255, 210, 100, .4); }
     .start:disabled { filter: grayscale(.7) brightness(.75); cursor: default; }
@@ -59,6 +63,14 @@
         <button data-key="ant">Ant Queen</button>
         <button data-key="dragon">Mint Dragon</button>
       </div>
+      <div class="lbl">How it moves</div>
+      <div class="animrow" id="animrow">
+        <button data-anim="bounce" class="sel">Bounce</button>
+        <button data-anim="spin">Spin</button>
+        <button data-anim="float">Float</button>
+        <button data-anim="wiggle">Wiggle</button>
+        <button data-anim="model" id="animOwn" style="display:none">Model's own animation</button>
+      </div>
       <label class="filebtn" for="fileIn">Choose a .glb file from your device</label>
       <input id="fileIn" type="file" accept=".glb,.gltf,model/gltf-binary,model/gltf+json" />
       <div id="status"></div>
@@ -79,7 +91,7 @@
       ant:    { name: 'Ant Queen', url: BASE + 'models/ants/AntQueen.glb' },
       dragon: { name: 'Mint Dragon', url: BASE + 'models/smoothpets/SmoothDragon.glb' },
     };
-    const G = { chosen: 'blob', custom: null, customName: '', playing: false, gems: 0, busy: false };
+    const G = { chosen: 'blob', custom: null, customName: '', playing: false, gems: 0, busy: false, anim: 'bounce', mixer: null, clipAction: null };
 
     // ---------- three setup ----------
     const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -154,6 +166,9 @@
     const modelHolder = new THREE.Group(); spin.add(modelHolder);
     let currentModel = null;
     function disposeModel() {
+      G.mixer = null; G.clipAction = null;
+      $('animOwn').style.display = 'none';
+      if (G.anim === 'model') { G.anim = 'bounce'; document.querySelectorAll('#animrow button').forEach(x => x.classList.toggle('sel', x.dataset.anim === 'bounce')); }
       if (!currentModel) return;
       modelHolder.remove(currentModel);
       currentModel.traverse(o => { if (o.geometry) o.geometry.dispose(); });
@@ -185,6 +200,24 @@
       const s = 1.0; g.scale.setScalar(s);
       return g;
     }
+    function offerOwnAnim(gltf) {
+      if (!gltf || !gltf.animations || !gltf.animations.length) return;
+      G.mixer = new THREE.AnimationMixer(gltf.scene);
+      G.clipAction = G.mixer.clipAction(gltf.animations[0]);
+      G.clipAction.play();
+      const b = $('animOwn'); b.style.display = '';
+      b.textContent = "Model's animation";
+      G.anim = 'model';
+      document.querySelectorAll('#animrow button').forEach(x => x.classList.toggle('sel', x === b));
+      $('status').textContent = 'This model has its own animation. It will play in the game.';
+      $('status').className = '';
+    }
+    $('animrow').addEventListener('click', e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.id === 'animOwn' && !G.mixer) return;
+      G.anim = b.dataset.anim;
+      document.querySelectorAll('#animrow button').forEach(x => x.classList.toggle('sel', x === b));
+    });
     const loader = new GLTFLoader();
     function loadModel(presetKey, custom) {
       disposeModel();
@@ -196,6 +229,7 @@
         if (G.chosen !== presetKey || G.custom) return;
         disposeModel();
         fitAndAdd(gltf.scene, 0);
+        offerOwnAnim(gltf);
       }, undefined, () => { if (G.chosen === presetKey && !G.custom) { disposeModel(); fitAndAdd(buildBlob(), 0); } });
     }
     loadModel('blob');
@@ -236,6 +270,7 @@
             G.custom = gltf.scene; G.chosen = 'custom';
             document.querySelectorAll('#presets button').forEach(x => x.classList.remove('sel'));
             disposeModel(); fitAndAdd(gltf.scene, 0);
+            offerOwnAnim(gltf);
             $('mname').textContent = G.customName || 'my model';
             $('status').textContent = 'Loaded ' + f.name + '. Press START.';
           }, err => { $('status').textContent = 'Could not read that file. Use a .glb file.'; $('status').className = 'err'; });
@@ -303,9 +338,22 @@
       }
       rig.position.set(player.pos.x, player.pos.y, player.pos.z);
       spin.rotation.y = player.yaw;
-      // walk bob
-      const bob = player.moving ? Math.abs(Math.sin(tGlobal * 9)) * 0.11 : Math.sin(tGlobal * 2) * 0.03;
-      spin.position.y = bob; spin.rotation.x = player.moving ? 0.07 : 0;
+      // movement style
+      const moving = player.moving || !G.playing;   // on the title screen the model also shows off
+      let bob = 0, tiltX = 0, tiltZ = 0, extraYaw = 0, scl = 1;
+      if (G.anim === 'bounce') {
+        bob = moving ? Math.abs(Math.sin(tGlobal * 9)) * 0.11 : Math.sin(tGlobal * 2) * 0.03; tiltX = player.moving ? 0.07 : 0;
+      } else if (G.anim === 'spin') {
+        extraYaw = tGlobal * (player.moving ? 5.2 : 1.6); bob = 0.06 + Math.sin(tGlobal * 6) * 0.04;
+      } else if (G.anim === 'float') {
+        bob = 0.55 + Math.sin(tGlobal * 2.2) * 0.18; tiltX = Math.sin(tGlobal * 1.6) * 0.06; tiltZ = Math.cos(tGlobal * 1.3) * 0.05;
+      } else if (G.anim === 'wiggle') {
+        bob = Math.abs(Math.sin(tGlobal * 10)) * (moving ? 0.13 : 0.05); tiltZ = Math.sin(tGlobal * (moving ? 14 : 6)) * 0.22; tiltX = Math.sin(tGlobal * 7) * 0.08;
+        scl = 1 + Math.sin(tGlobal * (moving ? 14 : 6)) * 0.06;
+      }
+      spin.position.y = bob; spin.rotation.x = tiltX; spin.rotation.z = tiltZ;
+      modelHolder.rotation.y = extraYaw; modelHolder.scale.setScalar(scl);
+      if (G.mixer) G.mixer.update(dt * (G.anim === 'model' ? (moving ? 1.5 : 1) : 0));
       // camera follows
       camera.position.lerp(new THREE.Vector3(player.pos.x, 4.6 + player.pos.y * 0.4, player.pos.z + 7.8), 1 - Math.pow(0.001, dt));
       camera.lookAt(player.pos.x, 1.1 + player.pos.y * 0.5, player.pos.z - 1.2);
