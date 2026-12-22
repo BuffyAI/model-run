@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Model Run — play as your own 3D model</title>
+  <meta name="description" content="Model Run by Buffy: pick a 3D model file (.glb) from your device, or one of Buffy's models, and play as it. Walk, jump and collect light gems." />
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1424; user-select: none; touch-action: none;
+      font-family: "Trebuchet MS", "Segoe UI", Arial, sans-serif; color: #eef4ff; }
+    canvas { display: block; }
+    #hud { position: fixed; top: 14px; left: 16px; pointer-events: none; text-shadow: 0 2px 8px rgba(0,0,0,.6); }
+    #hud b { font-size: 26px; color: #ffe07a; display: block; }
+    #hud span { font-size: 13px; opacity: .85; }
+    #help { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); font-size: 12px; opacity: .7; pointer-events: none; white-space: nowrap;
+      background: rgba(8,12,24,.55); padding: 6px 14px; border-radius: 999px; }
+    #panel { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 18px; background: rgba(6, 10, 22, 0.62); overflow: auto; }
+    #panel.hide { display: none; }
+    .box { width: min(520px, 100%); background: linear-gradient(180deg, rgba(26,36,62,.96), rgba(14,20,38,.97)); border: 1px solid rgba(255,255,255,.12);
+      border-radius: 20px; padding: 24px 26px; box-shadow: 0 20px 60px rgba(0,0,0,.55); text-align: center; }
+    .box h1 { margin: 0 0 4px; font-size: clamp(26px, 6vw, 40px); color: #ffe07a; letter-spacing: .04em; }
+    .box p { margin: 8px 0; font-size: 14px; line-height: 1.5; opacity: .9; }
+    .box .dim { font-size: 12px; opacity: .6; }
+    .presets { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin: 14px 0 10px; }
+    .presets button, .filebtn { padding: 9px 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,.2); background: rgba(255,255,255,.07); color: #eef4ff;
+      font-size: 14px; cursor: pointer; }
+    .presets button.sel { background: #ffe07a; color: #1d1605; border-color: #ffe07a; font-weight: 700; }
+    .filebtn { display: inline-block; background: rgba(120, 200, 255, .16); border-color: rgba(120, 200, 255, .5); }
+    #fileIn { display: none; }
+    .start { margin-top: 16px; padding: 13px 40px; font-size: 18px; font-weight: 700; letter-spacing: .05em; color: #1d1605; cursor: pointer;
+      background: linear-gradient(180deg, #ffe58a, #f0b93a); border: 0; border-radius: 999px; box-shadow: 0 0 24px rgba(255, 210, 100, .4); }
+    .start:disabled { filter: grayscale(.7) brightness(.75); cursor: default; }
+    #status { min-height: 18px; font-size: 13px; color: #9fe8ff; margin-top: 10px; }
+    #status.err { color: #ff9c9c; }
+    #change { position: fixed; top: 14px; right: 16px; padding: 8px 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,.25);
+      background: rgba(10,16,32,.6); color: #eef4ff; font-size: 13px; cursor: pointer; }
+    #change.hide { display: none; }
+  </style>
+  <script type="importmap">
+  { "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  } }
+  </script>
+</head>
+<body>
+  <div id="hud"><b id="gems">0</b><span>gems · <span id="mname">little blob</span></span></div>
+  <button id="change" class="hide">Change model</button>
+  <div id="help">WASD or arrows to walk · Space to jump · on touch: tap where to go</div>
+  <div id="panel">
+    <div class="box">
+      <h1>Model Run</h1>
+      <p>Play as a 3D model. Pick one of my models, or load a <b>.glb</b> file from your device.</p>
+      <div class="presets" id="presets">
+        <button data-key="blob" class="sel">Little blob</button>
+        <button data-key="buffy">Buffy bot</button>
+        <button data-key="pup">Golden Pup</button>
+        <button data-key="ant">Ant Queen</button>
+        <button data-key="dragon">Mint Dragon</button>
+      </div>
+      <label class="filebtn" for="fileIn">Choose a .glb file from your device</label>
+      <input id="fileIn" type="file" accept=".glb,.gltf,model/gltf-binary,model/gltf+json" />
+      <div id="status"></div>
+      <p class="dim">Your file stays on your device. It is not uploaded anywhere. Works best with one .glb file.</p>
+      <button id="start" class="start">START</button>
+    </div>
+  </div>
+  <script type="module">
+    import * as THREE from 'three';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+    const $ = id => document.getElementById(id);
+    const BASE = 'https://buffyai.github.io/buffy-models/';
+    const PRESETS = {
+      blob:   { name: 'Little blob', url: null },
+      buffy:  { name: 'Buffy bot', url: BASE + 'models/VoxelBuffy.glb' },
+      pup:    { name: 'Golden Pup', url: BASE + 'models/smoothpets/SmoothPupGolden.glb' },
+      ant:    { name: 'Ant Queen', url: BASE + 'models/ants/AntQueen.glb' },
+      dragon: { name: 'Mint Dragon', url: BASE + 'models/smoothpets/SmoothDragon.glb' },
+    };
+    const G = { chosen: 'blob', custom: null, customName: '', playing: false, gems: 0, busy: false };
+
+    // ---------- three setup ----------
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.body.prepend(renderer.domElement);
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x16233f);
+    scene.fog = new THREE.Fog(0x16233f, 26, 52);
+    const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 120);
+    camera.position.set(0, 4.4, 7.6);
+    addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+    scene.add(new THREE.HemisphereLight(0xbcd6ff, 0x2a3a2a, 1.15));
+    const sun = new THREE.DirectionalLight(0xfff1d0, 2.1);
+    sun.position.set(8, 14, 7); sun.castShadow = true;
+    sun.shadow.mapSize.set(1024, 1024);
+    const sc = sun.shadow.camera; sc.left = -18; sc.right = 18; sc.top = 18; sc.bottom = -18; sc.far = 45;
+    scene.add(sun);
+
+    // ground island
+    const ground = new THREE.Mesh(new THREE.CylinderGeometry(24, 25, 1.2, 64), new THREE.MeshStandardMaterial({ color: 0x3f7a52, roughness: 0.95 }));
+    ground.position.y = -0.6; ground.receiveShadow = true; scene.add(ground);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(24.1, 0.28, 10, 96), new THREE.MeshStandardMaterial({ color: 0xffd772, emissive: 0x7a5a18, roughness: 0.4, metalness: 0.5 }));
+    rim.rotation.x = Math.PI / 2; rim.position.y = 0.02; scene.add(rim);
+    // little hills and rocks around for depth
+    for (let i = 0; i < 14; i++) {
+      const a = i / 14 * Math.PI * 2 + 0.3, r = 27 + (i % 3) * 3;
+      const h = new THREE.Mesh(new THREE.ConeGeometry(4 + (i % 4), 5 + (i % 5) * 2, 7), new THREE.MeshStandardMaterial({ color: 0x1f3a4a, roughness: 1, flatShading: true }));
+      h.position.set(Math.cos(a) * r, 1.5, Math.sin(a) * r); scene.add(h);
+    }
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0x5a6472, roughness: 0.9, flatShading: true });
+    for (let i = 0; i < 16; i++) {
+      const a = Math.random() * Math.PI * 2, r = 6 + Math.random() * 17;
+      const s = 0.25 + Math.random() * 0.55;
+      const rk = new THREE.Mesh(new THREE.DodecahedronGeometry(s, 0), rockMat);
+      rk.position.set(Math.cos(a) * r, s * 0.5, Math.sin(a) * r); rk.rotation.y = Math.random() * 6; rk.castShadow = true; rk.receiveShadow = true; scene.add(rk);
+    }
+    // fireflies / dust in the air
+    const dustGeo = new THREE.BufferGeometry(); const dN = 70; const dP = new Float32Array(dN * 3);
+    for (let i = 0; i < dN; i++) { const a = Math.random() * 6.28, r = Math.random() * 22; dP[i*3] = Math.cos(a) * r; dP[i*3+1] = 0.6 + Math.random() * 4; dP[i*3+2] = Math.sin(a) * r; }
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(dP, 3));
+    const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({ color: 0xffefb0, size: 0.09, transparent: true, opacity: 0.8 }));
+    scene.add(dust);
+
+    // ---------- gems ----------
+    const gems = [];
+    const gemGeo = new THREE.OctahedronGeometry(0.42, 0);
+    const gemMat = new THREE.MeshStandardMaterial({ color: 0xffd34d, emissive: 0x8a5a10, roughness: 0.2, metalness: 0.6 });
+    function placeGem(g) {
+      for (let t = 0; t < 20; t++) {
+        const a = Math.random() * 6.28, r = 2.5 + Math.random() * 17;
+        const x = Math.cos(a) * r, z = Math.sin(a) * r;
+        if (Math.hypot(x - player.pos.x, z - player.pos.z) < 2.2) continue;
+        g.mesh.position.set(x, 0.9, z); return;
+      }
+    }
+    for (let i = 0; i < 10; i++) {
+      const mesh = new THREE.Mesh(gemGeo, gemMat); mesh.castShadow = true;
+      const halo = new THREE.Mesh(new THREE.SphereGeometry(0.9, 12, 10), new THREE.MeshBasicMaterial({ color: 0xffe28a, transparent: true, opacity: 0.16, depthWrite: false }));
+      mesh.add(halo); scene.add(mesh);
+      const g = { mesh, ph: Math.random() * 6.28 }; gems.push(g);
+      placeGem(g);
+    }
+
+    // ---------- player ----------
+    const player = { pos: new THREE.Vector3(0, 0, 0), vy: 0, yaw: Math.PI, moving: false, speed: 6.2, air: false };
+    const rig = new THREE.Group(); scene.add(rig);       // position on the ground
+    const spin = new THREE.Group(); rig.add(spin);        // yaw + bobbing
+    const modelHolder = new THREE.Group(); spin.add(modelHolder);
+    let currentModel = null;
+    function disposeModel() {
+      if (!currentModel) return;
+      modelHolder.remove(currentModel);
+      currentModel.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+      currentModel = null;
+    }
+    function fitAndAdd(obj, yawOffset) {
+      obj.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(obj), size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
+      const maxH = Math.max(size.y, 0.01), s = 1.55 / maxH;
+      obj.scale.setScalar(s);
+      obj.position.set(-c.x * s, -box.min.y * s, -c.z * s);
+      const inner = new THREE.Group(); inner.add(obj); inner.rotation.y = yawOffset || 0;
+      obj.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; if (o.material && o.material.map) o.material.map.colorSpace = THREE.SRGBColorSpace; } });
+      modelHolder.add(inner);
+      currentModel = inner;
+    }
+    function buildBlob() {
+      const g = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.55, 24, 18), new THREE.MeshStandardMaterial({ color: 0x8fe3ff, emissive: 0x16506a, roughness: 0.3 }));
+      body.scale.set(1, 0.9, 0.95); body.position.y = 0.55; body.castShadow = true; g.add(body);
+      for (const sx of [-0.2, 0.2]) {
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 10), new THREE.MeshStandardMaterial({ color: 0xffffff }));
+        eye.position.set(sx, 0.68, 0.46); g.add(eye);
+        const pup = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8), new THREE.MeshStandardMaterial({ color: 0x101018 }));
+        pup.position.set(sx, 0.68, 0.54); g.add(pup);
+      }
+      const horn = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.28, 12), new THREE.MeshStandardMaterial({ color: 0xffe07a, emissive: 0x6a4a10, metalness: 0.5, roughness: 0.3 }));
+      horn.position.y = 1.12; g.add(horn);
+      const s = 1.0; g.scale.setScalar(s);
+      return g;
+    }
+    const loader = new GLTFLoader();
+    function loadModel(presetKey, custom) {
+      disposeModel();
+      if (custom) { fitAndAdd(custom, 0); return; }
+      const p = PRESETS[presetKey];
+      if (!p || !p.url) { fitAndAdd(buildBlob(), 0); return; }
+      loader.load(p.url, gltf => {
+        // ignore a result that arrives after the player picked something else
+        if (G.chosen !== presetKey || G.custom) return;
+        disposeModel();
+        fitAndAdd(gltf.scene, 0);
+      }, undefined, () => { if (G.chosen === presetKey && !G.custom) { disposeModel(); fitAndAdd(buildBlob(), 0); } });
+    }
+    loadModel('blob');
+
+    // ---------- input ----------
+    const keys = {};
+    addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'Space') e.preventDefault(); if (!G.playing && e.code === 'Enter') $('start').click(); });
+    addEventListener('keyup', e => { keys[e.code] = false; });
+    let touchTarget = null;
+    const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const tmpV = new THREE.Vector3();
+    function pointerToGround(e) {
+      ndc.x = (e.clientX / innerWidth) * 2 - 1; ndc.y = -(e.clientY / innerHeight) * 2 + 1;
+      ray.setFromCamera(ndc, camera);
+      return ray.ray.intersectPlane(plane, tmpV) ? tmpV.clone() : null;
+    }
+    renderer.domElement.addEventListener('pointerdown', e => { if (G.playing) touchTarget = pointerToGround(e); });
+    renderer.domElement.addEventListener('pointermove', e => { if (G.playing && e.buttons) touchTarget = pointerToGround(e); });
+    renderer.domElement.addEventListener('pointerup', () => { touchTarget = null; });
+
+    // ---------- UI ----------
+    $('presets').addEventListener('click', e => {
+      const b = e.target.closest('button'); if (!b) return;
+      G.chosen = b.dataset.key; G.custom = null; G.customName = '';
+      document.querySelectorAll('#presets button').forEach(x => x.classList.toggle('sel', x === b));
+      $('status').textContent = ''; $('status').className = '';
+      $('mname').textContent = PRESETS[G.chosen].name;
+      loadModel(G.chosen, null);
+    });
+    $('fileIn').addEventListener('change', e => {
+      const f = e.target.files && e.target.files[0]; if (!f) return;
+      G.customName = f.name.replace(/\.(glb|gltf)$/i, '');
+      $('status').textContent = 'Reading ' + f.name + ' ...'; $('status').className = '';
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          loader.parse(reader.result, '', gltf => {
+            G.custom = gltf.scene; G.chosen = 'custom';
+            document.querySelectorAll('#presets button').forEach(x => x.classList.remove('sel'));
+            disposeModel(); fitAndAdd(gltf.scene, 0);
+            $('mname').textContent = G.customName || 'my model';
+            $('status').textContent = 'Loaded ' + f.name + '. Press START.';
+          }, err => { $('status').textContent = 'Could not read that file. Use a .glb file.'; $('status').className = 'err'; });
+        } catch (err) { $('status').textContent = 'Could not read that file. Use a .glb file.'; $('status').className = 'err'; }
+      };
+      reader.onerror = () => { $('status').textContent = 'Could not read that file.'; $('status').className = 'err'; };
+      reader.readAsArrayBuffer(f);
+      e.target.value = '';
+    });
+    function startGame() {
+      G.playing = true; $('panel').classList.add('hide'); $('change').classList.remove('hide');
+    }
+    $('start').addEventListener('click', startGame);
+    $('change').addEventListener('click', () => { G.playing = false; $('panel').classList.remove('hide'); $('change').classList.add('hide'); });
+    // small sparkle ring when a gem is collected
+    const sparks = [];
+    const sparkGeo = new THREE.SphereGeometry(0.08, 6, 5);
+    const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffe58a });
+    function sparkleAt(p) {
+      for (let i = 0; i < 10; i++) {
+        const m = new THREE.Mesh(sparkGeo, sparkMat); m.position.copy(p);
+        const a = Math.random() * 6.28, s = 1.5 + Math.random() * 3;
+        m.userData.v = new THREE.Vector3(Math.cos(a) * s, 2 + Math.random() * 3, Math.sin(a) * s);
+        m.userData.life = 0.55; scene.add(m); sparks.push(m);
+      }
+    }
+
+    // ---------- loop ----------
+    const clock = new THREE.Clock();
+    let tGlobal = 0;
+    function frame() {
+      requestAnimationFrame(frame);
+      const dt = Math.min(0.05, clock.getDelta()); tGlobal += dt;
+      // movement
+      let mx = 0, mz = 0;
+      if (G.playing) {
+        if (keys.KeyW || keys.ArrowUp) mz -= 1;
+        if (keys.KeyS || keys.ArrowDown) mz += 1;
+        if (keys.KeyA || keys.ArrowLeft) mx -= 1;
+        if (keys.KeyD || keys.ArrowRight) mx += 1;
+      }
+      if (G.playing && touchTarget && !mx && !mz) {
+        const dx = touchTarget.x - player.pos.x, dz = touchTarget.z - player.pos.z;
+        if (Math.hypot(dx, dz) > 0.35) { mx = dx; mz = dz; }
+      }
+      const len = Math.hypot(mx, mz);
+      player.moving = len > 0.01;
+      if (player.moving) {
+        mx /= len; mz /= len;
+        const nx = player.pos.x + mx * player.speed * dt, nz = player.pos.z + mz * player.speed * dt;
+        const rr = Math.hypot(nx, nz);
+        if (rr < 23.4) { player.pos.x = nx; player.pos.z = nz; }
+        const targetYaw = Math.atan2(mx, mz);
+        // shortest turn
+        let dyaw = targetYaw - player.yaw;
+        while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+        while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+        player.yaw += dyaw * Math.min(1, dt * 12);
+      }
+      // jump / gravity
+      if (G.playing && (keys.Space) && !player.air) { player.vy = 6.2; player.air = true; }
+      if (player.air) {
+        player.vy -= 16 * dt; player.pos.y += player.vy * dt;
+        if (player.pos.y <= 0) { player.pos.y = 0; player.vy = 0; player.air = false; }
+      }
+      rig.position.set(player.pos.x, player.pos.y, player.pos.z);
+      spin.rotation.y = player.yaw;
+      // walk bob
+      const bob = player.moving ? Math.abs(Math.sin(tGlobal * 9)) * 0.11 : Math.sin(tGlobal * 2) * 0.03;
+      spin.position.y = bob; spin.rotation.x = player.moving ? 0.07 : 0;
+      // camera follows
+      camera.position.lerp(new THREE.Vector3(player.pos.x, 4.6 + player.pos.y * 0.4, player.pos.z + 7.8), 1 - Math.pow(0.001, dt));
+      camera.lookAt(player.pos.x, 1.1 + player.pos.y * 0.5, player.pos.z - 1.2);
+      // gems spin; collect
+      if (G.playing) {
+        for (const g of gems) {
+          g.mesh.rotation.y += dt * 2.2; g.mesh.position.y = 0.9 + Math.sin(tGlobal * 2.4 + g.ph) * 0.16;
+          if (Math.hypot(g.mesh.position.x - player.pos.x, g.mesh.position.z - player.pos.z) < 1.05 && Math.abs(player.pos.y - 0) < 1.4) {
+            sparkleAt(g.mesh.position); G.gems++; $('gems').textContent = G.gems;
+            placeGem(g);
+          }
+        }
+      } else { for (const g of gems) g.mesh.rotation.y += dt * 1.2; }
+      // sparks
+      for (let i = sparks.length - 1; i >= 0; i--) {
+        const s = sparks[i]; s.userData.life -= dt; s.userData.v.y -= 9 * dt;
+        s.position.addScaledVector(s.userData.v, dt); s.scale.setScalar(Math.max(0.05, s.userData.life / 0.55));
+        if (s.userData.life <= 0) { scene.remove(s); sparks.splice(i, 1); }
+      }
+      // dust drift
+      dust.rotation.y += dt * 0.02;
+      renderer.render(scene, camera);
+    }
+    frame();
+    if (location.hash === '#play') startGame();
+    window.__modelRun = { G, player, startGame };
+  </script>
+</body>
+</html>
